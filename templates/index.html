@@ -21,6 +21,12 @@
           <a href="#" data-go="print" class="link">Labels</a>
         </span>
       </header>
+      <input id="search" type="search" class="search" placeholder="Search fridge and freezers"
+             autocomplete="off" aria-label="Search">
+      <div id="search-results" hidden>
+        <ul id="search-items" class="items"></ul>
+        <p id="search-empty" class="muted" hidden>Nothing matches.</p>
+      </div>
       <nav class="tabs" role="tablist">
         <button type="button" role="tab" data-tab="fridge">Fridge</button>
         <button type="button" role="tab" data-tab="kitchen">Kitchen</button>

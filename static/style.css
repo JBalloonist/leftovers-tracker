@@ -21,6 +21,7 @@
 }
 
 * { box-sizing: border-box; }
+[hidden] { display: none !important; }
 body {
   margin: 0;
   background: var(--bg);
@@ -115,6 +116,7 @@ button.big { width: 100%; padding: 16px; margin-top: 12px; }
   z-index: 10;
 }
 
+.search { margin-bottom: 12px; -webkit-appearance: none; appearance: none; }
 .tabs {
   display: flex;
   gap: 4px;

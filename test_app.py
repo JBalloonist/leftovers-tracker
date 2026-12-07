@@ -81,7 +81,8 @@ def test_history_includes_removed_items_with_outcome(client):
     assert items["Soup"]["outcome"] == "tossed" and items["Soup"]["removed_at"]
     assert items["Rice"]["removed_at"] is None
 
-    assert 'id="view-history"' in client.get("/").get_data(as_text=True)
+    page = client.get("/").get_data(as_text=True)
+    assert 'id="view-history"' in page and 'id="search"' in page
 
 
 def test_unknown_label(client):

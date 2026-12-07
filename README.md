@@ -65,6 +65,9 @@ The phone camera and mic need HTTPS, so test scanning on the deployed site.
   passed. When the count reaches 0, the item moves to History. Use **Add by name** for packages
   without a barcode. Scanning works from any tab: product barcodes go to the freezer screens, and
   LO- labels go to leftovers.
+- **Search:** type in the box at the top of the main screen to find something in the fridge or
+  either freezer. It matches names, label codes and barcodes; with several words, all of them must
+  match (so "chick th" finds "Chicken thighs").
 - **Lost or smudged label:** reprint that code on the Labels screen (for example, `LO-0007`).
 
 Labels print with the address of the site that generated them, so print them from the deployed site,

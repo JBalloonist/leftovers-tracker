@@ -10,6 +10,7 @@ let currentItem = null;
 let currentTab = LIST_TITLES[localStorage.getItem("tab")] ? localStorage.getItem("tab") : "fridge";
 let currentBarcode = null; // barcode being added to a freezer, or null when adding by name
 let currentFreezerItem = null;
+let searchItems = null; // everything currently stored, loaded when a search starts
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -122,7 +123,7 @@ async function show(view) {
     scanner = null;
   }
   views.forEach((v) => ($(`#view-${v}`).hidden = v !== view));
-  if (view === "list") showTab(currentTab);
+  if (view === "list") { searchItems = null; showTab(currentTab); runSearch(); }
   if (view === "history") loadHistory();
   if (view === "scan") {
     $("#scan-title").textContent = scanMode === "check" ? "Check label" : "Scan";
@@ -141,6 +142,45 @@ function showTab(tab) {
   $("#tab-fridge").hidden = tab !== "fridge";
   $("#tab-freezer").hidden = tab === "fridge";
   if (tab === "fridge") loadList(); else loadFreezer(tab);
+}
+
+const searchWords = () => $("#search").value.toLowerCase().split(/\s+/).filter(Boolean);
+
+// Search what's in the fridge and both freezers. Every word must appear in the name,
+// label code or barcode, so "chick cur" finds "Chicken curry".
+async function runSearch() {
+  const searching = searchWords().length > 0;
+  $("#search-results").hidden = !searching;
+  $(".tabs").hidden = searching;
+  $("#tab-fridge").hidden = searching || currentTab !== "fridge";
+  $("#tab-freezer").hidden = searching || currentTab === "fridge";
+  $("#list-title").textContent = searching ? "Search" : LIST_TITLES[currentTab];
+  if (!searching) return;
+  if (!searchItems) {
+    const [leftovers, frozen] = await Promise.all([api("/api/items?active=1"), api("/api/freezer")]);
+    searchItems = [
+      ...leftovers.map((it) => ({ kind: "leftover", text: `${it.name} ${it.label_code}`, it })),
+      ...frozen.map((it) => ({ kind: "freezer", text: `${it.name} ${it.barcode || ""}`, it })),
+    ];
+  }
+  const words = searchWords(); // the query may have changed while loading
+  const matches = searchItems
+    .filter((m) => words.every((w) => m.text.toLowerCase().includes(w)))
+    .sort((a, b) => a.it.name.localeCompare(b.it.name));
+  const ul = $("#search-items");
+  ul.innerHTML = "";
+  $("#search-empty").hidden = matches.length > 0;
+  for (const { kind, it } of matches) {
+    if (kind === "freezer") { ul.appendChild(freezerRow(it, true)); continue; }
+    const li = document.createElement("li");
+    li.className = `item ${freshness(it.stored_at)}`;
+    li.innerHTML = `<span class="name"></span><span class="age"></span><span class="code small"></span>`;
+    li.querySelector(".name").textContent = it.name;
+    li.querySelector(".age").textContent = ageText(it.stored_at);
+    li.querySelector(".code").textContent = `Fridge · ${it.label_code}`;
+    li.onclick = () => openLabel(it.label_code);
+    ul.appendChild(li);
+  }
 }
 
 async function loadFreezer(freezer) {
@@ -397,6 +437,8 @@ $("#fdetail-best-by").onchange = (e) => {
     .then(() => toast("Best-by date updated"))
     .catch((err) => { toast(err.message); renderFreezerDetail(); });
 };
+
+$("#search").oninput = () => runSearch().catch((err) => toast(err.message));
 
 document.querySelectorAll("[data-tab]").forEach((btn) => { btn.onclick = () => showTab(btn.dataset.tab); });
 
