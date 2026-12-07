@@ -12,20 +12,35 @@
 <body>
   <main class="narrow">
 
-    <!-- Fridge list -->
+    <!-- Fridge and freezer lists, one tab each -->
     <section id="view-list">
       <header class="row">
-        <h1>In the fridge</h1>
+        <h1 id="list-title">In the fridge</h1>
         <span class="row">
           <a href="#" data-go="history" class="link">History</a>
           <a href="#" data-go="print" class="link">Labels</a>
         </span>
       </header>
-      <ul id="items" class="items"></ul>
-      <p id="empty" class="muted" hidden>Nothing in the fridge. Scan a label to add something.</p>
-      <div class="row sticky">
-        <button class="big" data-go="scan" data-mode="check">Check label</button>
-        <button class="primary big" data-go="scan">Scan label</button>
+      <nav class="tabs" role="tablist">
+        <button type="button" role="tab" data-tab="fridge">Fridge</button>
+        <button type="button" role="tab" data-tab="kitchen">Kitchen</button>
+        <button type="button" role="tab" data-tab="garage">Garage</button>
+      </nav>
+      <div id="tab-fridge">
+        <ul id="items" class="items"></ul>
+        <p id="empty" class="muted" hidden>Nothing in the fridge. Scan a label to add something.</p>
+        <div class="row sticky">
+          <button class="big" data-go="scan" data-mode="check">Check label</button>
+          <button class="primary big" data-go="scan">Scan label</button>
+        </div>
+      </div>
+      <div id="tab-freezer" hidden>
+        <ul id="freezer-items" class="items"></ul>
+        <p id="freezer-empty" class="muted" hidden>This freezer is empty. Scan a package's barcode to add it.</p>
+        <div class="row sticky">
+          <button class="big" id="freezer-manual">Add by name</button>
+          <button class="primary big" data-go="scan">Scan barcode</button>
+        </div>
       </div>
     </section>
 
@@ -41,7 +56,7 @@
       <header class="row"><h1 id="scan-title">Scan</h1><a href="#" data-go="list" class="link">Cancel</a></header>
       <div id="reader"></div>
       <form id="manual" class="card row">
-        <input id="manual-code" placeholder="or type code, e.g. LO-0001" autocapitalize="characters">
+        <input id="manual-code" placeholder="or type a label code or barcode" autocapitalize="characters">
         <button type="submit">Go</button>
       </form>
     </section>
@@ -85,6 +100,55 @@
         <p class="muted">Label <strong class="code"></strong></p>
         <p id="check-when"></p>
         <button class="big" data-go="scan" data-mode="check">Check another</button>
+      </div>
+    </section>
+
+    <!-- Add packaged food to a freezer -->
+    <section id="view-fadd" hidden>
+      <header class="row"><h1>Add to freezer</h1><a href="#" data-go="list" class="link">Cancel</a></header>
+      <div id="fadd-existing" hidden>
+        <p class="muted">Already in the freezers:</p>
+        <ul id="fadd-existing-items" class="items"></ul>
+      </div>
+      <form id="fadd-form" class="card">
+        <p id="fadd-barcode" class="muted">Barcode <strong></strong></p>
+        <label for="fadd-name">What is it?</label>
+        <div class="row">
+          <input id="fadd-name" autocomplete="off" placeholder="e.g. Frozen peas">
+          <button type="button" id="fadd-mic" class="mic" aria-label="Speak name">🎤</button>
+        </div>
+        <p id="fadd-mic-status" class="muted small"></p>
+        <fieldset class="segmented">
+          <legend>Freezer</legend>
+          <label><input type="radio" name="fadd-freezer" value="kitchen" checked> Kitchen</label>
+          <label><input type="radio" name="fadd-freezer" value="garage"> Garage</label>
+        </fieldset>
+        <label for="fadd-qty">How many?</label>
+        <input id="fadd-qty" type="number" inputmode="numeric" min="1" max="999" value="1">
+        <label for="fadd-best-by">Best by (optional)</label>
+        <input id="fadd-best-by" type="date">
+        <button type="submit" class="primary big">Add</button>
+      </form>
+    </section>
+
+    <!-- Freezer item detail -->
+    <section id="view-fdetail" hidden>
+      <header class="row"><h1 id="fdetail-name"></h1><a href="#" data-go="list" class="link">Back</a></header>
+      <div class="card">
+        <p id="fdetail-when" class="muted"></p>
+        <div class="row counter">
+          <button type="button" data-delta="-1" aria-label="One fewer">−</button>
+          <span id="fdetail-qty"></span>
+          <button type="button" data-delta="1" aria-label="One more">+</button>
+        </div>
+        <button class="primary big" data-delta="-1">Use one</button>
+        <fieldset class="segmented">
+          <legend>Freezer</legend>
+          <label><input type="radio" name="fdetail-freezer" value="kitchen"> Kitchen</label>
+          <label><input type="radio" name="fdetail-freezer" value="garage"> Garage</label>
+        </fieldset>
+        <label for="fdetail-best-by">Best by</label>
+        <input id="fdetail-best-by" type="date">
       </div>
     </section>
 

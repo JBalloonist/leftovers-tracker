@@ -125,3 +125,70 @@ def test_backdated_item_and_date_edit(client):
     client.post(f"/api/items/{item['id']}/remove", json={"outcome": "eaten"})
     assert client.patch(f"/api/items/{item['id']}",
                         json={"stored_at": two_days.isoformat()}).status_code == 404
+
+
+def test_freezer_barcode_flow(client):
+    # Unknown barcode: no name yet, nothing stocked.
+    assert client.get("/api/barcodes/012345678905").json == {
+        "barcode": "012345678905", "name": None, "items": []}
+
+    res = client.post("/api/freezer", json={"barcode": "012345678905", "name": "Peas",
+                                            "freezer": "garage", "quantity": 2})
+    assert res.status_code == 201
+    peas = res.json
+    assert peas["quantity"] == 2 and peas["added_at"] and peas["best_by"] is None
+
+    # The EAN-13 form of the same UPC is the same product; the name is remembered.
+    info = client.get("/api/barcodes/0012345678905").json
+    assert info["name"] == "Peas" and [i["id"] for i in info["items"]] == [peas["id"]]
+
+    # Same product, freezer and best-by: the count goes up instead of a new entry.
+    res = client.post("/api/freezer", json={"barcode": "0012345678905", "name": "Frozen peas",
+                                            "freezer": "garage"})
+    assert res.status_code == 200 and res.json["id"] == peas["id"] and res.json["quantity"] == 3
+    assert client.get("/api/barcodes/012345678905").json["name"] == "Frozen peas"
+
+    # Different freezer or best-by date: a separate entry.
+    other = client.post("/api/freezer", json={"barcode": "012345678905", "name": "Frozen peas",
+                                              "freezer": "kitchen", "best_by": "2027-03-01"})
+    assert other.status_code == 201 and other.json["best_by"] == "2027-03-01"
+
+    garage = client.get("/api/freezer?freezer=garage").json
+    assert [(i["name"], i["quantity"]) for i in garage] == [("Frozen peas", 3)]
+    assert len(client.get("/api/freezer").json) == 2
+
+
+def test_freezer_use_move_and_history(client):
+    item = client.post("/api/freezer", json={"name": "Ice cream", "freezer": "kitchen",
+                                             "quantity": 2}).json
+    assert item["barcode"] is None
+
+    res = client.patch(f"/api/freezer/{item['id']}", json={"delta": -1})
+    assert res.json["quantity"] == 1 and res.json["emptied_at"] is None
+
+    res = client.patch(f"/api/freezer/{item['id']}",
+                       json={"freezer": "garage", "best_by": "2027-01-15"})
+    assert res.json["freezer"] == "garage" and res.json["best_by"] == "2027-01-15"
+    res = client.patch(f"/api/freezer/{item['id']}", json={"best_by": ""})
+    assert res.json["best_by"] is None
+
+    res = client.patch(f"/api/freezer/{item['id']}", json={"delta": -1})
+    assert res.json["quantity"] == 0 and res.json["emptied_at"]
+    assert client.get("/api/freezer").json == []
+    assert [i["id"] for i in client.get("/api/freezer?active=0").json] == [item["id"]]
+    # Used up: no further changes.
+    assert client.patch(f"/api/freezer/{item['id']}", json={"delta": 1}).status_code == 404
+
+
+def test_freezer_validation(client):
+    good = {"name": "Pizza", "freezer": "kitchen"}
+    for bad in [{"name": ""}, {"freezer": "fridge"}, {"quantity": 0}, {"quantity": "lots"},
+                {"best_by": "soon"}, {"barcode": "abc"}]:
+        assert client.post("/api/freezer", json=good | bad).status_code == 400
+    assert client.get("/api/barcodes/LO-0001").status_code == 400
+
+    item = client.post("/api/freezer", json=good).json
+    for bad in [{}, {"delta": 0}, {"delta": "1"}, {"delta": True}, {"freezer": "attic"},
+                {"best_by": "2027-13-01"}]:
+        assert client.patch(f"/api/freezer/{item['id']}", json=bad).status_code == 400
+    assert client.patch("/api/freezer/999", json={"delta": -1}).status_code == 404

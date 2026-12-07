@@ -2,7 +2,7 @@
 import os
 import re
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import date, datetime, timedelta, timezone
 from functools import wraps
 
 from flask import (Flask, g, jsonify, redirect, render_template, request,
@@ -36,6 +36,8 @@ app.config.update(
 )
 
 CODE_RE = re.compile(r"LO-\d{4,}")
+BARCODE_RE = re.compile(r"\d{6,14}")
+FREEZERS = ("kitchen", "garage")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS labels (
@@ -53,6 +55,24 @@ CREATE TABLE IF NOT EXISTS items (
 -- At most one item per label can be in the fridge at a time.
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_item_per_label
     ON items(label_code) WHERE removed_at IS NULL;
+
+-- Packaged food in the freezers. A product remembers the name given to a barcode.
+CREATE TABLE IF NOT EXISTS products (
+    barcode    TEXT PRIMARY KEY,
+    name       TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS freezer_items (
+    id         INTEGER PRIMARY KEY AUTOINCREMENT,
+    barcode    TEXT,                -- NULL for items added without scanning
+    name       TEXT NOT NULL,
+    freezer    TEXT NOT NULL CHECK (freezer IN ('kitchen', 'garage')),
+    quantity   INTEGER NOT NULL CHECK (quantity >= 0),
+    added_at   TEXT NOT NULL,
+    best_by    TEXT,                -- YYYY-MM-DD, optional
+    emptied_at TEXT                 -- set when the quantity reaches 0
+);
+CREATE INDEX IF NOT EXISTS freezer_items_barcode ON freezer_items(barcode);
 """
 
 
@@ -70,6 +90,25 @@ def parse_stored_at(value):
     if dt.tzinfo is None or dt > datetime.now(timezone.utc) + timedelta(minutes=5):
         return None
     return dt.astimezone(timezone.utc).isoformat(timespec="seconds")
+
+
+def normalize_barcode(value):
+    """Return the digits of a product barcode, or None. A 13-digit EAN starting with 0 is
+    the same product as its 12-digit UPC-A, and scanners report either, so store the UPC."""
+    digits = str(value or "").strip()
+    if not BARCODE_RE.fullmatch(digits):
+        return None
+    return digits[1:] if len(digits) == 13 and digits[0] == "0" else digits
+
+
+def parse_best_by(value):
+    """Return (ok, value): a YYYY-MM-DD string, or None for an empty value."""
+    if value in (None, ""):
+        return True, None
+    try:
+        return True, date.fromisoformat(str(value)).isoformat()
+    except ValueError:
+        return False, None
 
 
 def get_db():
@@ -226,6 +265,125 @@ def remove_item(item_id):
     if cur.rowcount == 0:
         return jsonify(error="Item not found or already removed"), 404
     return jsonify(item_dict(db.execute("SELECT * FROM items WHERE id = ?", (item_id,)).fetchone()))
+
+
+# ---------- freezer API ----------
+
+def freezer_item(db, item_id):
+    return item_dict(db.execute("SELECT * FROM freezer_items WHERE id = ?", (item_id,)).fetchone())
+
+
+@app.get("/api/freezer")
+@login_required
+def list_freezer_items():
+    query, params = "SELECT * FROM freezer_items WHERE 1=1", []
+    if request.args.get("active", "1") == "1":
+        query += " AND emptied_at IS NULL"
+    if request.args.get("freezer"):
+        query += " AND freezer = ?"
+        params.append(request.args["freezer"])
+    query += " ORDER BY best_by IS NULL, best_by, name COLLATE NOCASE"
+    return jsonify([item_dict(r) for r in get_db().execute(query, params).fetchall()])
+
+
+@app.get("/api/barcodes/<code>")
+@login_required
+def get_barcode(code):
+    barcode = normalize_barcode(code)
+    if not barcode:
+        return jsonify(error="Not a product barcode"), 400
+    db = get_db()
+    product = db.execute("SELECT name FROM products WHERE barcode = ?", (barcode,)).fetchone()
+    items = db.execute(
+        "SELECT * FROM freezer_items WHERE barcode = ? AND emptied_at IS NULL"
+        " ORDER BY freezer, best_by IS NULL, best_by", (barcode,)
+    ).fetchall()
+    return jsonify(barcode=barcode, name=product["name"] if product else None,
+                   items=[item_dict(r) for r in items])
+
+
+@app.post("/api/freezer")
+@login_required
+def add_freezer_item():
+    """Put packages in a freezer. Adding a product already there with the same best-by date
+    increases that entry's count instead of making a second entry."""
+    data = request.get_json(silent=True) or {}
+    name = (data.get("name") or "").strip()
+    freezer = data.get("freezer")
+    barcode = None
+    if data.get("barcode"):
+        barcode = normalize_barcode(data["barcode"])
+        if not barcode:
+            return jsonify(error="Not a product barcode"), 400
+    try:
+        quantity = int(data.get("quantity", 1))
+    except (TypeError, ValueError):
+        quantity = 0
+    ok, best_by = parse_best_by(data.get("best_by"))
+    if not name or freezer not in FREEZERS or not 1 <= quantity <= 999 or not ok:
+        return jsonify(error="name, freezer (kitchen or garage), quantity 1-999 and an "
+                             "optional best_by date (YYYY-MM-DD) are required"), 400
+    db = get_db()
+    now = now_utc()
+    if barcode:
+        db.execute("INSERT INTO products (barcode, name, updated_at) VALUES (?, ?, ?)"
+                   " ON CONFLICT(barcode) DO UPDATE SET name = excluded.name,"
+                   " updated_at = excluded.updated_at", (barcode, name, now))
+        existing = db.execute(
+            "SELECT id FROM freezer_items WHERE barcode = ? AND freezer = ? AND best_by IS ?"
+            " AND emptied_at IS NULL", (barcode, freezer, best_by)
+        ).fetchone()
+        if existing:
+            db.execute("UPDATE freezer_items SET quantity = quantity + ?, name = ? WHERE id = ?",
+                       (quantity, name, existing["id"]))
+            db.commit()
+            return jsonify(freezer_item(db, existing["id"])), 200
+    cur = db.execute(
+        "INSERT INTO freezer_items (barcode, name, freezer, quantity, added_at, best_by)"
+        " VALUES (?, ?, ?, ?, ?, ?)", (barcode, name, freezer, quantity, now, best_by)
+    )
+    db.commit()
+    return jsonify(freezer_item(db, cur.lastrowid)), 201
+
+
+@app.patch("/api/freezer/<int:item_id>")
+@login_required
+def update_freezer_item(item_id):
+    """Change an entry's count (`delta`, e.g. -1 to use one), freezer, or best-by date.
+    An entry whose count reaches 0 is emptied and moves to history."""
+    data = request.get_json(silent=True) or {}
+    db = get_db()
+    item = db.execute("SELECT * FROM freezer_items WHERE id = ? AND emptied_at IS NULL",
+                      (item_id,)).fetchone()
+    if not item:
+        return jsonify(error="Item not found or already used up"), 404
+    sets, params = [], []
+    if "delta" in data:
+        delta = data["delta"]
+        if not isinstance(delta, int) or isinstance(delta, bool) or delta == 0:
+            return jsonify(error="delta must be a non-zero whole number"), 400
+        quantity = max(0, min(item["quantity"] + delta, 999))
+        sets.append("quantity = ?")
+        params.append(quantity)
+        if quantity == 0:
+            sets.append("emptied_at = ?")
+            params.append(now_utc())
+    if "freezer" in data:
+        if data["freezer"] not in FREEZERS:
+            return jsonify(error="freezer must be 'kitchen' or 'garage'"), 400
+        sets.append("freezer = ?")
+        params.append(data["freezer"])
+    if "best_by" in data:
+        ok, best_by = parse_best_by(data["best_by"])
+        if not ok:
+            return jsonify(error="best_by must be a YYYY-MM-DD date"), 400
+        sets.append("best_by = ?")
+        params.append(best_by)
+    if not sets:
+        return jsonify(error="Nothing to change"), 400
+    db.execute(f"UPDATE freezer_items SET {', '.join(sets)} WHERE id = ?", (*params, item_id))
+    db.commit()
+    return jsonify(freezer_item(db, item_id))
 
 
 @app.post("/labels/print")

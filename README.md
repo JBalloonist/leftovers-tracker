@@ -4,6 +4,9 @@ Track leftovers in the fridge with QR labels. Scan a label with your phone, say 
 the container, and the app saves the name with the date and time. Scan it again to mark it eaten or
 tossed, which frees the label for reuse.
 
+It also tracks packaged food in the kitchen and garage freezers, using the barcode already on the
+package (no label needed).
+
 ## Run locally
 
 Packages are managed with [uv](https://docs.astral.sh/uv/).
@@ -55,6 +58,13 @@ The phone camera and mic need HTTPS, so test scanning on the deployed site.
   code holds a link (`/l/LO-0001`), so the Camera app opens the right screen directly.
 - **Voice:** tap 🎤 next to the name field. If Safari's speech recognition is unavailable, as can
   happen in home-screen mode, use the mic key on the iOS keyboard.
+- **Freezers:** switch to the Kitchen or Garage tab and tap **Scan barcode** on a package. The first
+  time you scan a product, give it a name; after that the name is filled in. Set how many and an
+  optional best-by date. Tap an item to use one, change the count, move it to the other freezer, or
+  change its best-by date. Items turn orange within 30 days of their best-by date and red once it has
+  passed. When the count reaches 0, the item moves to History. Use **Add by name** for packages
+  without a barcode. Scanning works from any tab: product barcodes go to the freezer screens, and
+  LO- labels go to leftovers.
 - **Lost or smudged label:** reprint that code on the Labels screen (for example, `LO-0007`).
 
 Labels print with the address of the site that generated them, so print them from the deployed site,

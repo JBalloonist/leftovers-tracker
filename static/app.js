@@ -1,9 +1,15 @@
 const $ = (sel) => document.querySelector(sel);
-const views = ["list", "history", "scan", "add", "detail", "check", "print"];
+const views = ["list", "history", "scan", "add", "detail", "check", "fadd", "fdetail", "print"];
+const FREEZER_NAMES = { kitchen: "Kitchen freezer", garage: "Garage freezer" };
+const LIST_TITLES = { fridge: "In the fridge", ...FREEZER_NAMES };
 let scanner = null;
+let scanBusy = false; // the scanner reports the same code many times a second; handle one
 let scanMode = "store"; // "store" can add or remove items; "check" only shows what's in a label
 let currentCode = null;
 let currentItem = null;
+let currentTab = LIST_TITLES[localStorage.getItem("tab")] ? localStorage.getItem("tab") : "fridge";
+let currentBarcode = null; // barcode being added to a freezer, or null when adding by name
+let currentFreezerItem = null;
 
 async function api(path, opts = {}) {
   const res = await fetch(path, {
@@ -66,6 +72,46 @@ function setDateInput(input, iso) {
   input.value = dateValue(iso ? new Date(iso) : new Date());
 }
 
+// "YYYY-MM-DD" (a best-by date) as a local Date at midnight.
+function localDate(value) {
+  const [y, m, d] = value.split("-").map(Number);
+  return new Date(y, m - 1, d);
+}
+
+function shortDate(d) {
+  const opts = { month: "short", day: "numeric" };
+  if (d.getFullYear() !== new Date().getFullYear()) opts.year = "numeric";
+  return d.toLocaleDateString(undefined, opts);
+}
+
+// Freezer items are flagged by best-by date: within 30 days is "aging", past it is "old".
+function bestByStatus(item) {
+  if (!item.best_by) return "fresh";
+  const daysLeft = -ageDays(localDate(item.best_by));
+  return daysLeft < 0 ? "old" : daysLeft <= 30 ? "aging" : "fresh";
+}
+
+function freezerWhenText(item) {
+  const parts = [`Added ${shortDate(new Date(item.added_at))}`];
+  if (item.best_by) {
+    const expired = bestByStatus(item) === "old";
+    parts.push(`${expired ? "past best-by" : "best by"} ${shortDate(localDate(item.best_by))}`);
+  }
+  return parts.join(" · ");
+}
+
+function freezerRow(it, showFreezer = false) {
+  const li = document.createElement("li");
+  li.className = `item ${bestByStatus(it)}`;
+  li.innerHTML = `<span class="name"></span><span class="age"></span><span class="code small"></span>`;
+  li.querySelector(".name").textContent = it.name;
+  li.querySelector(".age").textContent = `×${it.quantity}`;
+  li.querySelector(".code").textContent =
+    (showFreezer ? `${FREEZER_NAMES[it.freezer]} · ` : "") + freezerWhenText(it);
+  li.onclick = () => openFreezerItem(it);
+  return li;
+}
+
 function detailWhenText(item) {
   return `Stored ${formatWhen(item.stored_at)} (${ageText(item.stored_at)})`;
 }
@@ -76,13 +122,34 @@ async function show(view) {
     scanner = null;
   }
   views.forEach((v) => ($(`#view-${v}`).hidden = v !== view));
-  if (view === "list") loadList();
+  if (view === "list") showTab(currentTab);
   if (view === "history") loadHistory();
   if (view === "scan") {
     $("#scan-title").textContent = scanMode === "check" ? "Check label" : "Scan";
     startScanner();
   }
   if (view === "add") setTimeout(() => $("#name").focus(), 50);
+  if (view === "fadd" && !$("#fadd-name").value) setTimeout(() => $("#fadd-name").focus(), 50);
+}
+
+function showTab(tab) {
+  currentTab = tab;
+  localStorage.setItem("tab", tab);
+  $("#list-title").textContent = LIST_TITLES[tab];
+  document.querySelectorAll("[data-tab]").forEach((b) =>
+    b.setAttribute("aria-selected", String(b.dataset.tab === tab)));
+  $("#tab-fridge").hidden = tab !== "fridge";
+  $("#tab-freezer").hidden = tab === "fridge";
+  if (tab === "fridge") loadList(); else loadFreezer(tab);
+}
+
+async function loadFreezer(freezer) {
+  const items = await api(`/api/freezer?freezer=${freezer}`);
+  if (currentTab !== freezer) return; // switched tabs while loading
+  const ul = $("#freezer-items");
+  ul.innerHTML = "";
+  $("#freezer-empty").hidden = items.length > 0;
+  items.forEach((it) => ul.appendChild(freezerRow(it)));
 }
 
 async function loadList() {
@@ -103,9 +170,13 @@ async function loadList() {
 }
 
 async function loadHistory() {
-  const items = (await api("/api/items?active=0"))
-    .filter((it) => it.removed_at)
-    .sort((a, b) => b.removed_at.localeCompare(a.removed_at));
+  const [leftovers, frozen] = await Promise.all([api("/api/items?active=0"), api("/api/freezer?active=0")]);
+  const items = [
+    ...leftovers.filter((it) => it.removed_at),
+    ...frozen.filter((it) => it.emptied_at).map((it) => ({
+      name: it.name, removed_at: it.emptied_at, outcome: "used", label_code: FREEZER_NAMES[it.freezer],
+    })),
+  ].sort((a, b) => b.removed_at.localeCompare(a.removed_at));
   const ul = $("#history-items");
   ul.innerHTML = "";
   $("#history-empty").hidden = items.length > 0;
@@ -114,9 +185,66 @@ async function loadHistory() {
     li.className = `item removed ${it.outcome}`;
     li.innerHTML = `<span class="name"></span><span class="outcome"></span><span class="code small"></span>`;
     li.querySelector(".name").textContent = it.name;
-    li.querySelector(".outcome").textContent = it.outcome === "eaten" ? "Eaten" : "Tossed";
+    li.querySelector(".outcome").textContent = { eaten: "Eaten", tossed: "Tossed", used: "Used up" }[it.outcome];
     li.querySelector(".code").textContent = `${formatWhen(it.removed_at)} · ${it.label_code}`;
     ul.appendChild(li);
+  }
+}
+
+// A scanned or typed code: an LO- label means leftovers, digits mean a product barcode.
+async function openCode(raw, mode = "store") {
+  const text = String(raw).trim();
+  if (/^\d{6,14}$/.test(text)) return openBarcode(text);
+  return openLabel(text, mode);
+}
+
+async function openBarcode(raw) {
+  try {
+    const { barcode, name, items } = await api(`/api/barcodes/${encodeURIComponent(raw)}`);
+    startFreezerAdd(barcode, name, items);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
+function startFreezerAdd(barcode = null, name = null, existing = []) {
+  currentBarcode = barcode;
+  $("#fadd-barcode").hidden = !barcode;
+  $("#fadd-barcode strong").textContent = barcode || "";
+  $("#fadd-name").value = name || "";
+  $("#fadd-qty").value = 1;
+  $("#fadd-best-by").value = "";
+  const freezer = existing[0]?.freezer || (currentTab === "fridge" ? "kitchen" : currentTab);
+  document.querySelector(`[name=fadd-freezer][value=${freezer}]`).checked = true;
+  const ul = $("#fadd-existing-items");
+  ul.innerHTML = "";
+  existing.forEach((it) => ul.appendChild(freezerRow(it, true)));
+  $("#fadd-existing").hidden = existing.length === 0;
+  show("fadd");
+}
+
+function openFreezerItem(item) {
+  currentFreezerItem = item;
+  renderFreezerDetail();
+  show("fdetail");
+}
+
+function renderFreezerDetail() {
+  const it = currentFreezerItem;
+  $("#fdetail-name").textContent = it.name;
+  $("#fdetail-when").textContent = freezerWhenText(it) + (it.barcode ? ` · ${it.barcode}` : "");
+  $("#fdetail-qty").textContent = it.quantity;
+  document.querySelector(`[name=fdetail-freezer][value=${it.freezer}]`).checked = true;
+  $("#fdetail-best-by").value = it.best_by || "";
+}
+
+async function patchFreezerItem(body) {
+  currentFreezerItem = await api(`/api/freezer/${currentFreezerItem.id}`, { method: "PATCH", body });
+  if (currentFreezerItem.emptied_at) {
+    toast(`${currentFreezerItem.name} used up`);
+    show("list");
+  } else {
+    renderFreezerDetail();
   }
 }
 
@@ -153,21 +281,31 @@ async function openLabel(raw, mode = "store") {
 
 function startScanner() {
   if (!window.Html5Qrcode) { toast("Scanner failed to load. Type the code instead."); return; }
-  scanner = new Html5Qrcode("reader");
+  const F = Html5QrcodeSupportedFormats;
+  // Our QR labels plus the product barcodes printed on packaged food.
+  scanner = new Html5Qrcode("reader", {
+    formatsToSupport: [F.QR_CODE, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E],
+    verbose: false,
+  });
+  // A wide box fits long product barcodes as well as square QR codes.
+  const qrbox = (w, h) => ({ width: Math.floor(Math.min(w * 0.85, 320)), height: Math.floor(Math.min(h * 0.6, 200)) });
+  scanBusy = false;
   scanner
-    .start({ facingMode: "environment" }, { fps: 10, qrbox: 220 }, (text) => {
+    .start({ facingMode: "environment" }, { fps: 10, qrbox }, async (text) => {
+      if (scanBusy) return;
+      scanBusy = true;
       if (navigator.vibrate) navigator.vibrate(50);
-      openLabel(text, scanMode);
+      await openCode(text, scanMode);
+      scanBusy = false;
     })
     .catch((err) => toast(`Camera unavailable: ${err}`));
 }
 
 // Voice input via Web Speech API (Safari exposes it as webkitSpeechRecognition).
 // If it's missing, the iOS keyboard's own dictation mic still works in the text field.
-function setupMic() {
+function setupMic(mic, input, status) {
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  const mic = $("#mic");
-  if (!SR) { mic.hidden = true; $("#mic-status").textContent = "Tip: use the keyboard's mic to dictate."; return; }
+  if (!SR) { mic.hidden = true; status.textContent = "Tip: use the keyboard's mic to dictate."; return; }
   let rec = null;
   mic.onclick = () => {
     if (rec) { rec.stop(); return; }
@@ -175,12 +313,12 @@ function setupMic() {
     rec.lang = navigator.language || "en-US";
     rec.interimResults = true;
     rec.onresult = (e) => {
-      $("#name").value = Array.from(e.results).map((r) => r[0].transcript).join("");
+      input.value = Array.from(e.results).map((r) => r[0].transcript).join("");
     };
-    rec.onerror = (e) => ($("#mic-status").textContent = `Mic error: ${e.error}`);
-    rec.onend = () => { rec = null; mic.classList.remove("listening"); $("#mic-status").textContent = ""; };
+    rec.onerror = (e) => (status.textContent = `Mic error: ${e.error}`);
+    rec.onend = () => { rec = null; mic.classList.remove("listening"); status.textContent = ""; };
     mic.classList.add("listening");
-    $("#mic-status").textContent = "Listening…";
+    status.textContent = "Listening…";
     rec.start();
   };
 }
@@ -226,7 +364,43 @@ $("#detail-made-on").onchange = async (e) => {
   }
 };
 
-$("#manual").onsubmit = (e) => { e.preventDefault(); openLabel($("#manual-code").value, scanMode); };
+$("#fadd-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const name = $("#fadd-name").value.trim();
+  if (!name) { toast("Enter a name"); return; }
+  const freezer = document.querySelector("[name=fadd-freezer]:checked").value;
+  const body = { name, freezer, quantity: Number($("#fadd-qty").value) || 1 };
+  if (currentBarcode) body.barcode = currentBarcode;
+  if ($("#fadd-best-by").value) body.best_by = $("#fadd-best-by").value;
+  try {
+    const item = await api("/api/freezer", { method: "POST", body });
+    toast(`${name}: ${item.quantity} in the ${FREEZER_NAMES[freezer].toLowerCase()}`);
+    currentTab = freezer;
+    show("list");
+  } catch (err) { toast(err.message); }
+};
+
+$("#freezer-manual").onclick = () => startFreezerAdd();
+
+document.querySelectorAll("[data-delta]").forEach((btn) => {
+  btn.onclick = () => patchFreezerItem({ delta: Number(btn.dataset.delta) }).catch((err) => toast(err.message));
+});
+
+document.querySelectorAll("[name=fdetail-freezer]").forEach((radio) => {
+  radio.onchange = () => patchFreezerItem({ freezer: radio.value })
+    .then(() => toast(`Moved to ${FREEZER_NAMES[radio.value].toLowerCase()}`))
+    .catch((err) => { toast(err.message); renderFreezerDetail(); });
+});
+
+$("#fdetail-best-by").onchange = (e) => {
+  patchFreezerItem({ best_by: e.target.value || null })
+    .then(() => toast("Best-by date updated"))
+    .catch((err) => { toast(err.message); renderFreezerDetail(); });
+};
+
+document.querySelectorAll("[data-tab]").forEach((btn) => { btn.onclick = () => showTab(btn.dataset.tab); });
+
+$("#manual").onsubmit = (e) => { e.preventDefault(); openCode($("#manual-code").value, scanMode); };
 
 document.querySelectorAll("[data-go]").forEach((el) => {
   el.onclick = (e) => {
@@ -236,7 +410,8 @@ document.querySelectorAll("[data-go]").forEach((el) => {
   };
 });
 
-setupMic();
+setupMic($("#mic"), $("#name"), $("#mic-status"));
+setupMic($("#fadd-mic"), $("#fadd-name"), $("#fadd-mic-status"));
 
 // Arriving from a label scanned with the iPhone Camera app: /l/LO-0001 redirects to /?label=LO-0001
 const fromLink = new URLSearchParams(location.search).get("label");
