@@ -4,7 +4,11 @@ const FREEZER_NAMES = { kitchen: "Kitchen freezer", garage: "Garage freezer" };
 const LIST_TITLES = { fridge: "In the fridge", ...FREEZER_NAMES };
 let scanner = null;
 let scanBusy = false; // the scanner reports the same code many times a second; handle one
-let scanMode = "store"; // "store" can add or remove items; "check" only shows what's in a label
+// "store" can add or remove items; "check" only shows what's in a label; "batch" puts the
+// leftovers just saved into every label scanned
+let scanMode = "store";
+let batch = null; // { name, stored_at, codes } while scanning more containers of the same food
+let lastBatchScan = null; // { text, at } of the label last seen, so it's handled once per sighting
 let currentCode = null;
 let currentItem = null;
 let currentTab = LIST_TITLES[localStorage.getItem("tab")] ? localStorage.getItem("tab") : "fridge";
@@ -126,7 +130,12 @@ async function show(view) {
   if (view === "list") { searchItems = null; showTab(currentTab); runSearch(); }
   if (view === "history") loadHistory();
   if (view === "scan") {
-    $("#scan-title").textContent = scanMode === "check" ? "Check label" : "Scan";
+    const inBatch = scanMode === "batch";
+    $("#scan-title").textContent = { check: "Check label", batch: "Scan more containers" }[scanMode] || "Scan";
+    $("#scan-cancel").hidden = inBatch;
+    $("#batch").hidden = !inBatch;
+    $("#manual-code").value = "";
+    if (inBatch) renderBatch();
     startScanner();
   }
   if (view === "add") setTimeout(() => $("#name").focus(), 50);
@@ -234,6 +243,7 @@ async function loadHistory() {
 // A scanned or typed code: an LO- label means leftovers, digits mean a product barcode.
 async function openCode(raw, mode = "store") {
   const text = String(raw).trim();
+  if (mode === "batch") return addToBatch(text);
   if (/^\d{6,14}$/.test(text)) return openBarcode(text);
   return openLabel(text, mode);
 }
@@ -319,6 +329,32 @@ async function openLabel(raw, mode = "store") {
   }
 }
 
+function renderBatch() {
+  const n = batch.codes.length;
+  $("#batch-name").textContent = batch.name;
+  $("#batch-codes").textContent = `${n} ${n === 1 ? "container" : "containers"}: ${batch.codes.join(", ")}`;
+}
+
+// Log another container of the food in `batch` under a scanned or typed label.
+async function addToBatch(raw) {
+  const match = raw.toUpperCase().match(/LO-\d{4,}/);
+  if (!match) { toast("That's not a leftovers label"); return; }
+  const code = match[0];
+  if (batch.codes.includes(code)) { toast(`${code} is already saved`); return; }
+  try {
+    await api("/api/items", {
+      method: "POST",
+      body: { label_code: code, name: batch.name, stored_at: batch.stored_at },
+    });
+    batch.codes.push(code);
+    renderBatch();
+    $("#manual-code").value = "";
+    toast(`Saved ${batch.name} in ${code}`);
+  } catch (e) {
+    toast(e.message);
+  }
+}
+
 function startScanner() {
   if (!window.Html5Qrcode) { toast("Scanner failed to load. Type the code instead."); return; }
   const F = Html5QrcodeSupportedFormats;
@@ -333,6 +369,13 @@ function startScanner() {
   scanner
     .start({ facingMode: "environment" }, { fps: 10, qrbox }, async (text) => {
       if (scanBusy) return;
+      // The camera stays on between containers, so ignore a label until it has been out of
+      // view for 2 seconds. Scanning it again after that retries a save that failed.
+      if (scanMode === "batch") {
+        const stillInView = text === lastBatchScan?.text && Date.now() - lastBatchScan.at < 2000;
+        lastBatchScan = { text, at: Date.now() };
+        if (stillInView) return;
+      }
       scanBusy = true;
       if (navigator.vibrate) navigator.vibrate(50);
       await openCode(text, scanMode);
@@ -372,9 +415,16 @@ $("#add-form").onsubmit = async (e) => {
   // Today means "now"; an earlier date backdates the item so its age is counted from that day.
   if (madeOn && madeOn !== dateValue(new Date())) body.stored_at = pickedTimestamp(madeOn);
   try {
-    await api("/api/items", { method: "POST", body });
+    const item = await api("/api/items", { method: "POST", body });
     toast(`Saved ${name}`);
-    show("list");
+    if (e.submitter?.id === "save-more") {
+      batch = { name: item.name, stored_at: item.stored_at, codes: [item.label_code] };
+      lastBatchScan = null;
+      scanMode = "batch";
+      show("scan");
+    } else {
+      show("list");
+    }
   } catch (err) { toast(err.message); }
 };
 

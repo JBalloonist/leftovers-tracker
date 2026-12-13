@@ -59,7 +59,13 @@
 
     <!-- Scanner -->
     <section id="view-scan" hidden>
-      <header class="row"><h1 id="scan-title">Scan</h1><a href="#" data-go="list" class="link">Cancel</a></header>
+      <header class="row"><h1 id="scan-title">Scan</h1><a href="#" id="scan-cancel" data-go="list" class="link">Cancel</a></header>
+      <!-- Shown while scanning more containers of the leftovers just saved -->
+      <div id="batch" class="card" hidden>
+        <strong id="batch-name"></strong>
+        <p id="batch-codes" class="muted"></p>
+        <button type="button" class="primary big" data-go="list">Done</button>
+      </div>
       <div id="reader"></div>
       <form id="manual" class="card row">
         <input id="manual-code" placeholder="or type a label code or barcode" autocapitalize="characters">
@@ -81,6 +87,7 @@
         <label for="made-on">Made on</label>
         <input id="made-on" type="date">
         <button type="submit" class="primary big">Save</button>
+        <button type="submit" id="save-more" class="big">Save and scan another container</button>
       </form>
     </section>
 

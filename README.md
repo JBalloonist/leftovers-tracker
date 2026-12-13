@@ -56,6 +56,9 @@ The phone camera and mic need HTTPS, so test scanning on the deployed site.
   To change the label printer size, edit `ROLL_SIZE` in `labels.py` (for example, Dymo 30252 is 89 × 28 mm).
 - **Scan:** use the app's **Scan label** button, or point the iPhone **Camera app** at a label. Each QR
   code holds a link (`/l/LO-0001`), so the Camera app opens the right screen directly.
+- **Several containers of the same food:** after naming the first one, tap **Save and scan another
+  container**, then scan the label on each of the others. They all get the same name and date. Tap
+  **Done** when finished. Each container is marked eaten or tossed on its own.
 - **Voice:** tap 🎤 next to the name field. If Safari's speech recognition is unavailable, as can
   happen in home-screen mode, use the mic key on the iOS keyboard.
 - **Freezers:** switch to the Kitchen or Garage tab and tap **Scan barcode** on a package. The first
